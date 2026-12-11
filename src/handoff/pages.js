@@ -50,8 +50,15 @@ export function previewTable(records) {
   return table(['编号', '采样位置', '状态', '工作值', '校注摘要'], rows, caption);
 }
 
+const PLACEMENT_LABELS = {
+  full: '完整露出',
+  partial: '部分遮住',
+  hidden: '完全不可见'
+};
+
 export function formatPlacement(placement) {
   if (!placement) return '尚未签注定位';
-  return placement.entryId + ' · ' + (placement.visible ? '可见' : '视口外') +
+  const label = PLACEMENT_LABELS[placement.state] ?? (placement.visible ? '部分遮住' : '完全不可见');
+  return placement.entryId + ' · ' + label +
     ' · 滚动 ' + placement.scrollTop + ' px';
 }

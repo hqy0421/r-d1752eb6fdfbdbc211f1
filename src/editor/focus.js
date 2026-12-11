@@ -1,3 +1,6 @@
+const REVEAL_GAP = 8;
+const PLACEMENT_EPSILON = 1;
+
 function isEditorControl(node) {
   return node instanceof HTMLElement && !!node.dataset.editorField;
 }
@@ -27,8 +30,46 @@ export function focusEntry(grid, entryId, fieldName = 'value') {
   const target = fieldTarget(grid, entryId, fieldName);
   if (!target) return false;
   target.focus({preventScroll: true});
-  target.scrollIntoView({block: 'start', inline: 'nearest'});
+  revealControl(grid, target);
   return document.activeElement === target;
+}
+
+function scrollerOf(node) {
+  return node.closest('[data-proof-scroll]');
+}
+
+function stickyEdge(scroller) {
+  const sticky = scroller?.querySelector('[data-sticky]');
+  if (!sticky) return null;
+  const edge = sticky.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  return Math.min(edge.bottom, view.bottom);
+}
+
+// 手动滚动到冻结栏之下，避免 scrollIntoView 把控件对齐到滚动盒顶、被冻结栏盖住。
+// 只做最小幅度的滚动：已经完整露出时不改变当前滚动位置。
+export function revealControl(grid, target) {
+  const scroller = scrollerOf(target) ?? scrollerOf(grid);
+  if (!scroller || !target.getClientRects().length) return;
+  const rect = target.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  const topEdge = Math.max(view.top, stickyEdge(scroller) ?? view.top);
+
+  let nextTop = scroller.scrollTop;
+  if (rect.top < topEdge + REVEAL_GAP) {
+    nextTop += rect.top - topEdge - REVEAL_GAP;
+  } else if (rect.bottom > view.bottom - REVEAL_GAP) {
+    nextTop += rect.bottom - view.bottom + REVEAL_GAP;
+  }
+  scroller.scrollTop = Math.max(0, nextTop);
+
+  let nextLeft = scroller.scrollLeft;
+  if (rect.left < view.left) {
+    nextLeft += rect.left - view.left;
+  } else if (rect.right > view.right) {
+    nextLeft += rect.right - view.right;
+  }
+  scroller.scrollLeft = Math.max(0, nextLeft);
 }
 
 export function sequenceFocus(grid, entries, active, offset) {
@@ -44,11 +85,6 @@ export function sequenceFocus(grid, entries, active, offset) {
   return next;
 }
 
-function overlaps(rect, boundary) {
-  return rect.bottom > boundary.top && rect.top < boundary.bottom &&
-    rect.right > boundary.left && rect.left < boundary.right;
-}
-
 function box(rect) {
   return {
     left: Math.round(rect.left),
@@ -58,6 +94,31 @@ function box(rect) {
   };
 }
 
+function hasLayoutBox(rect) {
+  return rect.width > PLACEMENT_EPSILON && rect.height > PLACEMENT_EPSILON;
+}
+
+// 以冻结栏下沿为可见上界，区分完整露出（full）、部分遮住（partial）与完全不可见（hidden）。
+export function placementOf(scroller, target) {
+  if (!scroller || !target) return 'hidden';
+  const rect = target.getBoundingClientRect();
+  if (!hasLayoutBox(rect)) return 'hidden';
+  const view = scroller.getBoundingClientRect();
+  const topEdge = Math.max(view.top, stickyEdge(scroller) ?? view.top);
+  const hiddenVertically = rect.bottom <= topEdge + PLACEMENT_EPSILON ||
+    rect.top >= view.bottom - PLACEMENT_EPSILON;
+  const hiddenHorizontally = rect.right <= view.left + PLACEMENT_EPSILON ||
+    rect.left >= view.right - PLACEMENT_EPSILON;
+  if (hiddenVertically || hiddenHorizontally) return 'hidden';
+  const fullyBelowSticky = rect.top >= topEdge - PLACEMENT_EPSILON;
+  const fullyAboveBottom = rect.bottom <= view.bottom + PLACEMENT_EPSILON;
+  const fullyInsideLeft = rect.left >= view.left - PLACEMENT_EPSILON;
+  const fullyInsideRight = rect.right <= view.right + PLACEMENT_EPSILON;
+  return fullyBelowSticky && fullyAboveBottom && fullyInsideLeft && fullyInsideRight
+    ? 'full'
+    : 'partial';
+}
+
 export function observePlacement(scroller, grid, entryId) {
   const focused = document.activeElement;
   const target = isEditorControl(focused) && focused.dataset.entryId === entryId
@@ -65,13 +126,15 @@ export function observePlacement(scroller, grid, entryId) {
     : fieldTarget(grid, entryId);
   if (!target) return null;
   const rect = target.getBoundingClientRect();
-  const boundary = scroller.getBoundingClientRect();
+  const state = placementOf(scroller, target);
   return {
     entryId,
     focus: describeFocus(target),
     box: box(rect),
     scrollTop: Math.round(scroller.scrollTop),
-    visible: overlaps(rect, boundary),
+    state,
+    // 保留布尔字段，旧交接包读取方仍可判断“是否至少有一部分可见”。
+    visible: state !== 'hidden',
     capturedAt: new Date().toISOString()
   };
 }
